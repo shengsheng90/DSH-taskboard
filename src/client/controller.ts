@@ -87,10 +87,18 @@ export function isProjectKey(value: string): boolean {
   return PROJECT_KEY_PATTERN.test(value)
 }
 
-/** A key the server will accept, taken from the current name. Too short or digit-leading names yield ''. */
-export function suggestProjectKey(name: string): string {
-  const compact = name.replaceAll(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase()
-  return isProjectKey(compact) ? compact : ''
+const FALLBACK_PROJECT_KEY = 'PROJ'
+
+/** A free key the server will accept, taken from the current name. Names without enough Latin
+ *  letters (Chinese ones, for example) get a generic key: an empty suggestion left the Create
+ *  button disabled. Keys are unique on the server, so taken ones get a numeric suffix. */
+export function suggestProjectKey(name: string, taken: readonly string[] = []): string {
+  if (name.trim() === '') return ''
+  const compact = name.replaceAll(/[^A-Za-z0-9]/g, '').replace(/^[0-9]+/, '').slice(0, 6).toUpperCase()
+  const base = isProjectKey(compact) ? compact : FALLBACK_PROJECT_KEY
+  let key = base
+  for (let suffix = 2; taken.includes(key); suffix += 1) key = `${base}${String(suffix)}`
+  return key
 }
 
 /** Human quick-add from the web form: land in Backlog so drafts are not claimed. */

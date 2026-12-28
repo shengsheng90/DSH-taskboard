@@ -1,19 +1,60 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { applyAutomationDefaults, boardColumnOrder, BOARD_COLUMN_PAGE_SIZE, classifyRevisionChange, createdTaskId, decodeTaskboardHash, descriptionComposerMode, encodeTaskboardRoute, boardDropIntent, humanQuickCreateRequest, isProjectKey, observeSnapshot, paginateBoardColumn, previewAutomationRuns, projectLabelCatalog, renderTaskSessionDraft, sortTaskList, restoreRecentProject, suggestProjectKey, TaskboardClientController, tasksForLabel } from '../src/client/controller.js'
+import { footerForm, footerRequiredWidth } from '../src/client/footer.js'
+import { findFrame, frameInsets } from '../src/client/frame.js'
 import { openTaskSession, taskboardStrings, taskSessionLabel, workspaceLabel } from '../src/client/index.js'
 import { bindTaskboardLocale, currentTaskboardLanguage, formatAutomationLog, priorityLabel } from '../src/client/locales.js'
 
 test('suggested project keys follow the whole name and stay server-valid', () => {
-  assert.equal(suggestProjectKey('S'), '')
+  assert.equal(suggestProjectKey('  '), '')
+  assert.equal(suggestProjectKey('S'), 'PROJ')
   assert.equal(suggestProjectKey('Sample'), 'SAMPLE')
   assert.equal(suggestProjectKey('DSH taskboard'), 'DSHTAS')
-  assert.equal(suggestProjectKey('1Sample'), '')
-  assert.equal(suggestProjectKey('任务板'), '')
+  assert.equal(suggestProjectKey('1Sample'), 'SAMPLE')
+  assert.equal(suggestProjectKey('2026'), 'PROJ')
   assert.equal(isProjectKey('S'), false)
   assert.equal(isProjectKey('SA'), true)
   assert.equal(isProjectKey('SAMPLETOOL'), true)
   assert.equal(isProjectKey('ABCDEFGHIJK'), false)
+})
+
+test('names without Latin letters still get a free key, so the project can be created', () => {
+  assert.equal(suggestProjectKey('任务板'), 'PROJ')
+  assert.equal(suggestProjectKey('任务板', ['PROJ', 'PROJ2']), 'PROJ3')
+  assert.equal(suggestProjectKey('Sample', ['SAMPLE']), 'SAMPLE2')
+  assert.equal(isProjectKey(suggestProjectKey('任务板', ['PROJ'])), true)
+})
+
+test('taskboard page finds the shell frame at any wrapper depth and leaves the sidebars clear', () => {
+  const chain = (...displays: string[]): Element => displays.reduceRight<{ display: string; parentElement: unknown } | null>(
+    (parentElement, display) => ({ display, parentElement }), null) as unknown as Element
+  const displayOf = (node: Element): string => (node as unknown as { display: string }).display
+  const found = (...displays: string[]): string | undefined => {
+    const frame = findFrame(chain(...displays), displayOf)
+    return frame && displayOf(frame)
+  }
+  // Harness 0.2.1 has one slot wrapper above the page, 0.4.0 has two.
+  assert.equal(found('flex', 'contents', 'block', 'grid', 'block'), 'grid')
+  assert.equal(found('flex', 'contents', 'contents', 'block', 'grid', 'block'), 'grid')
+  assert.equal(found('flex', 'contents', 'block'), undefined)
+  assert.deepEqual(frameInsets('280px 1000px 0px'), { left: 280, right: 0 })
+  assert.deepEqual(frameInsets('0px 704px 576px'), { left: 0, right: 576 })
+  assert.deepEqual(frameInsets('none'), { left: 0, right: 0 })
+  assert.deepEqual(frameInsets('1280px'), { left: 0, right: 0 })
+})
+
+test('sidebar entry keeps its label only when every footer entry can', () => {
+  const row = (count: number, width: number, horizontal = true) => ({ count, width, horizontal })
+  assert.deepEqual([1, 2, 3].map(footerRequiredWidth), [128, 244, 360])
+  assert.equal(footerForm(false, undefined), 'icon')
+  assert.equal(footerForm(true, undefined), 'solo')
+  assert.equal(footerForm(true, row(1, 128)), 'solo')
+  assert.equal(footerForm(true, row(1, 127)), 'icon')
+  assert.equal(footerForm(true, row(2, 244)), 'shared')
+  assert.equal(footerForm(true, row(2, 243)), 'icon')
+  assert.equal(footerForm(true, row(3, 1_000)), 'icon')
+  assert.equal(footerForm(true, row(3, 200, false)), 'stacked')
 })
 
 test('Taskboard deep links preserve project, view, and task identity', () => {
