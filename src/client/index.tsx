@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from 'react'
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -15,6 +15,8 @@ import {
   addWorkflowTab, copyWorkflowNode, insertWorkflowNode, moveWorkflowNode, removeWorkflowNode, removeWorkflowTab,
 } from '../workflow/index.js'
 import { applyAutomationDefaults, BOARD_COLUMN_PAGE_SIZE, boardDropIntent, createdTaskId, descriptionComposerMode, humanQuickCreateRequest, isPreviewableAttachment, isProjectKey, observeSnapshot, paginateBoardColumn, previewAutomationRuns, projectLabelCatalog, sortTaskList, suggestProjectKey, TaskboardClientController, tasksForLabel, type TaskboardConnection, type TaskListSortKey } from './controller.js'
+import { useFooterForm } from './footer.js'
+import { useFrameInsets } from './frame.js'
 import { PopoverShell, useExclusivePopover } from './popover.js'
 import { applyMarkdownEdit, parseMarkdown, type MarkdownBlock, type MarkdownEditAction, type MarkdownInline } from './markdown.js'
 import {
@@ -307,48 +309,28 @@ function MetaField({ label, children, nested = false }: { label: string; childre
 }
 
 /** Sidebar foot styles must live on the nav itself: the page style tag unmounts when the overlay is closed.
- *  Wide geometry matches Host Settings: 34px row, full column width, 12px radius, icon+label left-aligned.
+ *  Geometry matches the Host Settings row: 42px label row or 36×36 icon, both with the Host 12px radius.
+ *  Hosts without the sidebar variables (0.2.1 and older) outset that row by 2px and pad it by 8px, which is
+ *  what the fallbacks reproduce. Beside a neighbour each entry adds 2px, because the Host row has no gap.
  *  Pressed/hover fill is the only selected chrome; do not restore native button padding or grey inset. */
 const NAV_STYLES = `
-.dsh-taskboard-nav{-webkit-appearance:none;appearance:none;flex:none;display:flex;align-items:center;gap:8px;width:calc(100% + 8px);height:34px;margin:4px -4px;padding:6px 2px 6px 10px;box-sizing:border-box;border:none;border-radius:12px;background:transparent;box-shadow:none;color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer;font:inherit;font-size:14px;line-height:22px;overflow:hidden}.dsh-taskboard-nav:hover,.dsh-taskboard-nav[aria-pressed=true]{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}.dsh-taskboard-nav-rail{width:36px;height:36px;margin:8px 0 10px;justify-content:center;gap:0;padding:0;border-radius:50%}.dsh-taskboard-nav-label{overflow:hidden;white-space:nowrap}
+.dsh-taskboard-nav{-webkit-appearance:none;appearance:none;flex:1 1 auto;display:flex;align-items:center;gap:var(--dsh-sidebar-label-gap,8px);min-width:0;height:42px;margin:4px min(var(--dsh-sidebar-paint-inset,-2px),0px);padding:0 calc(var(--dsh-sidebar-row-padding,8px) - var(--dsh-sidebar-paint-inset,0px));box-sizing:border-box;border:0 solid transparent;border-inline-width:var(--dsh-sidebar-paint-inset,0px);border-radius:var(--dsw-radius-md,12px);background:transparent;background-clip:padding-box;box-shadow:none;color:var(--dsw-alias-label-primary,#0f1115);cursor:pointer;font:inherit;font-size:14px;line-height:22px;overflow:hidden}.dsh-taskboard-nav>svg{flex:none}.dsh-taskboard-nav:hover,.dsh-taskboard-nav[aria-pressed=true]{background-color:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06))}.dsh-taskboard-nav:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,#0f1115)));outline-offset:-2px}.dsh-taskboard-nav-stacked{flex:none;align-self:stretch;width:100%;margin:4px 0}.dsh-taskboard-nav-shared{flex:0 1 auto;margin:4px 2px}.dsh-taskboard-nav-icon{flex:none;justify-content:center;gap:0;width:36px;height:36px;margin:4px 2px;padding:0;border-inline-width:0}.dsh-taskboard-nav-label{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 `
 
 export function TaskboardNavButton({ wide, controller }: NavProps) {
   const route = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
   const t = useStrings()
+  const button = useRef<HTMLButtonElement>(null)
+  const form = useFooterForm(button, wide)
+  const icon = form === 'icon'
   return (
     <>
       <style>{NAV_STYLES}</style>
-      <button type="button" className={wide ? 'dsh-taskboard-nav' : 'dsh-taskboard-nav dsh-taskboard-nav-rail'} aria-pressed={route.open} aria-label={t.taskboard} onClick={() => { route.open ? controller.close() : controller.open() }}>
-        <TaskboardIcon size={wide ? 16 : 18} />{wide && <span className="dsh-taskboard-nav-label">{t.taskboard}</span>}
+      <button ref={button} type="button" className={`dsh-taskboard-nav dsh-taskboard-nav-${form}`} aria-pressed={route.open} aria-label={t.taskboard} title={icon ? t.taskboard : undefined} onClick={() => { route.open ? controller.close() : controller.open() }}>
+        <TaskboardIcon size={icon ? 18 : 16} />{!icon && <span className="dsh-taskboard-nav-label">{t.taskboard}</span>}
       </button>
     </>
   )
-}
-
-/** Resolve the sidebar/detail column widths so the page fills only the center column. */
-function useFrameInsets(ref: RefObject<HTMLDivElement | null>, active: boolean): { left: number; right: number } {
-  const [insets, setInsets] = useState({ left: 0, right: 0 })
-  useEffect(() => {
-    if (!active || ref.current === null) return
-    // DOM: page → [data-slot] anchor (display:contents) → shell.overlay layer → grid frame.
-    const frame = ref.current.parentElement?.parentElement?.parentElement
-    if (frame === null || frame === undefined) return
-    const measure = (): void => {
-      const tracks = getComputedStyle(frame).gridTemplateColumns.split(' ')
-      const left = Number.parseFloat(tracks[0] ?? '0')
-      const right = Number.parseFloat(tracks[tracks.length - 1] ?? '0')
-      setInsets({
-        left: Number.isFinite(left) ? left : 0,
-        right: Number.isFinite(right) ? right : 0,
-      })
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(frame)
-    return () => { observer.disconnect() }
-  }, [active, ref])
-  return insets
 }
 
 export function TaskboardPage({ controller, workspaces }: PageProps) {
@@ -612,7 +594,7 @@ export function TaskboardPage({ controller, workspaces }: PageProps) {
           {selected === undefined && <option value="">{snapshot === undefined ? t.loading : t.noProject}</option>}
           {snapshot?.projects.map(project => <option key={project.id} value={project.id}>{project.key} · {project.name}</option>)}
         </select>
-        <ProjectCreate controller={controller} commit={commitMutation} workspaces={workspaceState.items} />
+        <ProjectCreate controller={controller} commit={commitMutation} workspaces={workspaceState.items} projects={snapshot?.projects ?? []} />
         {selected !== undefined && <ProjectActions project={selected} controller={controller} commit={commitMutation} workspaces={workspaceState.items} />}
         <button type="button" onClick={refresh}>{t.refresh}</button>
         {selected !== undefined && <AutomationActions project={selected} automations={snapshot?.automations ?? []} defaults={snapshot?.automationDefaults} mutate={mutate} />}
@@ -638,7 +620,7 @@ export function TaskboardPage({ controller, workspaces }: PageProps) {
         : <div className="dsh-taskboard-content">
           <main className="dsh-taskboard-view">
             {selected === undefined
-              ? <div className="dsh-taskboard-empty"><p>{t.noProject}</p><ProjectCreate controller={controller} commit={commitMutation} workspaces={workspaceState.items} /></div>
+              ? <div className="dsh-taskboard-empty"><p>{t.noProject}</p><ProjectCreate controller={controller} commit={commitMutation} workspaces={workspaceState.items} projects={snapshot?.projects ?? []} /></div>
               : <>
                 <TaskCreate project={selected} mutate={mutate} onCreated={taskId => { controller.select(selected.id, route.view, taskId) }} />
                 {route.view === 'dashboard' && <Dashboard tasks={visibleTasks} runs={snapshot?.automationRuns ?? []} project={selected} workspaces={workspaceState.items} storage={snapshot?.storageHealth} open={task => { controller.select(selected?.id, route.view, task.id) }} openLog={() => { setLogOpen(true) }} mutate={mutate} />}
@@ -666,10 +648,11 @@ export function TaskboardPage({ controller, workspaces }: PageProps) {
   )
 }
 
-function ProjectCreate({ controller, commit, workspaces }: {
+function ProjectCreate({ controller, commit, workspaces, projects }: {
   controller: TaskboardClientController
   commit: (endpoint: string, payload: Record<string, unknown>) => Promise<{ ok: true; value: unknown } | { ok: false }>
   workspaces: readonly WorkspaceOption[]
+  projects: readonly TaskboardProject[]
 }) {
   const t = useStrings()
   const keyHintId = useId()
@@ -702,7 +685,7 @@ function ProjectCreate({ controller, commit, workspaces }: {
   return (
     <PopoverShell open={popover.open} onToggle={popover.toggle} onDismiss={close} label={`＋ ${t.addProject}`}>
       <form onSubmit={event => { void create(event) }}>
-        <label>{t.projectName}<input autoFocus value={name} onChange={event => { const value = event.target.value; setName(value); if (!keyEdited) setKey(suggestProjectKey(value)) }} /></label>
+        <label>{t.projectName}<input autoFocus value={name} onChange={event => { const value = event.target.value; setName(value); if (!keyEdited) setKey(suggestProjectKey(value, projects.map(project => project.key))) }} /></label>
         <label>{t.projectKey}<input value={key} aria-invalid={showKeyHint} aria-describedby={showKeyHint ? keyHintId : undefined} onChange={event => { setKeyEdited(true); setKey(event.target.value.toUpperCase().replaceAll(/[^A-Z0-9]/g, '').slice(0, 10)) }} /></label>
         {showKeyHint && <p id={keyHintId} className="dsh-taskboard-field-hint">{t.projectKeyRule}</p>}
         <label>{t.workspaceId}<select value={workspaceId} onChange={event => { setWorkspaceId(event.target.value) }}><option value="">{t.blankGlobal}</option>{workspaces.map(item => <option key={item.workspaceId} value={item.workspaceId}>{item.title} · {item.path}</option>)}</select></label>

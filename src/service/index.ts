@@ -234,6 +234,26 @@ function resolved(config: Config, databasePath: string, attachmentRoot: string):
   }
 }
 
+/** Identity the web server admitted; Hosts before 0.3 pass none. */
+interface AdmittedPeer {
+  readonly principal: { readonly kind: string }
+}
+
+/** HTTP status refusing the request, or undefined when it may write as the human user.
+ *
+ *  From Harness 0.3 the web server authenticates every route itself and hands over the admitted
+ *  peer; Connection no longer offers a verdict a plugin may ask for. Older Hosts leave the check
+ *  to the route, through `connection.requestRejection`. With neither, nothing vouches for the caller. */
+function requestRejection(
+  connection: { requestRejection?(request: IncomingMessage): number | undefined },
+  request: IncomingMessage,
+  peer: AdmittedPeer | undefined,
+): number | undefined {
+  // Other principals can be admitted too; the Host limits its own plugin routes to the owner.
+  if (peer !== undefined) return peer.principal.kind === 'owner' ? undefined : 403
+  return connection.requestRejection === undefined ? 403 : connection.requestRejection(request)
+}
+
 /** Harness service facade around the SQLite provider and local Client RPC. */
 export class TaskboardService extends TypertRemoteService {
   private readonly hostCtx: Context
@@ -292,20 +312,18 @@ export class TaskboardService extends TypertRemoteService {
     // The board still loads — reads travel the Typert carrier — but every mutation fails
     // silently, because the client half already POSTs to `/taskboard/<endpoint>` and simply
     // finds no route. Mount that same channel on the web server directly, and keep
-    // Connection authoritative by asking it for the rejection verdict instead of
+    // the Host authoritative by taking its verdict (see `requestRejection`) instead of
     // re-deriving an authority this plugin deliberately does not carry.
     ctx.inject(['connection', 'webServer'], (channelCtx) => {
       const handler: TaskboardRpcHandler = (endpoint, payload) => endpoint === 'automation.run-now'
         ? this.dispatchAutomationRunNow(payload)
         : Promise.resolve(this.dispatchHumanRpc(endpoint, payload, human('human:web-client')))
-      const connection = channelCtx.connection as unknown as {
-        requestRejection(request: { headers: IncomingMessage['headers'] }): number | undefined
-      }
+      const connection = channelCtx.connection as unknown as Parameters<typeof requestRejection>[0]
       const webServer = channelCtx.webServer as unknown as {
         register(route: {
           kind: 'prefix'
           path: string
-          handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+          handler: (req: IncomingMessage, res: ServerResponse, peer?: AdmittedPeer) => void | Promise<void>
         }): () => void
       }
       const send = (res: ServerResponse, status: number, body: unknown): void => {
@@ -338,8 +356,8 @@ export class TaskboardService extends TypertRemoteService {
       channelCtx.effect(() => webServer.register({
         kind: 'prefix',
         path: '/taskboard',
-        handler: async (req, res) => {
-          const rejection = connection.requestRejection(req)
+        handler: async (req, res, peer) => {
+          const rejection = requestRejection(connection, req, peer)
           if (rejection !== undefined) {
             res.writeHead(rejection)
             res.end(rejection === 401 ? 'unauthorized' : 'forbidden')

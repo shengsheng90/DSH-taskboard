@@ -8,10 +8,10 @@ import { TaskboardService } from '../src/service/index.js'
 
 interface RpcRoute {
   readonly path: string
-  readonly handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+  readonly handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => void | Promise<void>
 }
 
-async function fixture() {
+async function fixture(connection?: object) {
   const ctx = new Context()
   const routes = new Map<string, RpcRoute>()
   let mounted!: (route: RpcRoute) => void
@@ -33,6 +33,7 @@ async function fixture() {
   ctx.plugin({
     name: 'rpc-test-connection',
     apply(owner: Context) {
+      if (connection !== undefined) { owner.provide('connection', connection as never); return }
       new HostConnectionService(owner, [], {
         isAuthenticated: (req: IncomingMessage) => req.headers.cookie === 'test-auth=ok',
       } as never)
@@ -48,7 +49,7 @@ async function fixture() {
   return { ctx, routes, service, route }
 }
 
-async function request(route: RpcRoute, endpoint: string, body: unknown, headers: IncomingMessage['headers'] = {}) {
+async function request(route: RpcRoute, endpoint: string, body: unknown, headers: IncomingMessage['headers'] = {}, peer?: unknown) {
   const req = Readable.from([Buffer.from(JSON.stringify(body))]) as IncomingMessage
   req.method = 'POST'
   req.url = `/taskboard/${endpoint}`
@@ -59,7 +60,7 @@ async function request(route: RpcRoute, endpoint: string, body: unknown, headers
     write(chunk: Buffer, _encoding, callback) { chunks.push(Buffer.from(chunk)); callback() },
   }) as Writable & { writeHead(status: number, headers?: unknown): unknown }
   res.writeHead = value => { status = value; return res }
-  await route.handler(req, res as unknown as ServerResponse)
+  await route.handler(req, res as unknown as ServerResponse, peer)
   return { status, text: Buffer.concat(chunks).toString('utf8') }
 }
 
@@ -107,6 +108,23 @@ test('RPC channel retains Host authentication and Origin checks before dispatch'
       assert.equal((await request(route, 'project.create', createProject, headers)).status, expected)
       assert.equal(service.provider.globalRevision(), 0)
     }
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('RPC channel trusts the peer admitted by Harness 0.3+ and only accepts the owner', { timeout: 5_000 }, async () => {
+  // These Hosts removed Connection.requestRejection; calling anything on Connection would throw.
+  const { ctx, service, route } = await fixture({})
+  try {
+    for (const peer of [undefined, { principal: { kind: 'guest' } }]) {
+      assert.equal((await request(route, 'project.create', createProject, {}, peer)).status, 403)
+      assert.equal(service.provider.globalRevision(), 0)
+    }
+    const response = await request(route, 'project.create', createProject, {}, { principal: { kind: 'owner' } })
+    assert.equal(response.status, 200)
+    assert.equal(JSON.parse(response.text).result.ok, true)
+    assert.equal(service.provider.listProjects().length, 1)
   } finally {
     await ctx.fiber.dispose()
   }

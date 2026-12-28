@@ -38,8 +38,10 @@ export declare function boardDropSortOrder(column: readonly BoardOrderedTask[], 
     readonly id: string;
 }): number | undefined;
 export declare function isProjectKey(value: string): boolean;
-/** A key the server will accept, taken from the current name. Too short or digit-leading names yield ''. */
-export declare function suggestProjectKey(name: string): string;
+/** A free key the server will accept, taken from the current name. Names without enough Latin
+ *  letters (Chinese ones, for example) get a generic key: an empty suggestion left the Create
+ *  button disabled. Keys are unique on the server, so taken ones get a numeric suffix. */
+export declare function suggestProjectKey(name: string, taken?: readonly string[]): string;
 /** Human quick-add from the web form: land in Backlog so drafts are not claimed. */
 export declare function humanQuickCreateRequest(projectId: string, title: string): {
     readonly projectId: string;
