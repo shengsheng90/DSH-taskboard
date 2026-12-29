@@ -396,6 +396,8 @@ pnpm example
 
 `pnpm build` cleans and rebuilds `lib/`, compiles Host declarations and runtime, copies the checked Typert artifacts, and produces the browser bundle and build fingerprint. Commit `lib/` with source changes (except JS sourcemaps), then run `pnpm verify:package`, `pnpm test:package`, and `pnpm pack:release`. Generated Remote files stay in `generated/` so an out-of-tree build does not need an adjacent Harness checkout.
 
+To release, bump `version` in `package.json`, run `pnpm build`, and merge to `main`. Then publish a GitHub release tagged `v<version>`; [`publish.yml`](.github/workflows/publish.yml) checks the tag, reruns verification, and publishes to npm. Prereleases go to the `next` dist-tag.
+
 Maintainers regenerate those files with `pnpm generate:typert` against a local DeepSeek Harness checkout — `../deepseek-harness` by default, or wherever `DSH_HARNESS_ROOT` points. That checkout must be recent enough to require `create()` codec factories; an older one still emits the pre-factory shape and would overwrite `generated/` with artifacts `pnpm test` then rejects. Set `KEEP_TYPERT_WORKSPACE=1` to leave the synthetic `.typert-workspace/` in place for inspection. Every generated codec carries a `create()` factory *and* a `schema` accessor that materializes the same memoized schema, so one artifact loads both on Harness `0.1.6-alpha.1` (which reads `codec.schema`) and on newer builds (which read `codec.create()`).
 
 `pnpm check` runs typecheck, tests, and build.

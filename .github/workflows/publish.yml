@@ -1,0 +1,75 @@
+name: Publish to npm
+
+# Uses npm trusted publishing (OIDC), so no npm token is stored in this repository.
+# npm matches this file by name: renaming it requires a new trusted publisher on npmjs.com.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: verify and pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Release tag must match package.json version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(jq -r .version package.json)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Release tag $TAG does not match package.json version $version (expected v$version)"
+            exit 1
+          fi
+      - uses: pnpm/setup@v1
+        with:
+          runtime: node@22
+          install: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm verify:package
+      - run: pnpm check
+      - run: git diff --exit-code -- lib && test -z "$(git ls-files --others --exclude-standard lib)"
+      - run: pnpm test:package
+      - run: pnpm pack --pack-destination "$RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package/*.tgz
+          if-no-files-found: error
+
+  # Separate job so dependencies and build scripts never see the publishing identity.
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-package
+          path: package
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Publish
+        env:
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          tarball="$(ls "$PWD"/package/*.tgz)"
+          version="$(tar -xOzf "$tarball" package/package.json | jq -r .version)"
+          # Prereleases must not become the default `npm install` version.
+          dist_tag=latest
+          if [ "$PRERELEASE" = true ] || [[ "$version" == *-* ]]; then dist_tag=next; fi
+          npm publish "$tarball" --access public --tag "$dist_tag"
